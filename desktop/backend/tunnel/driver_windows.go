@@ -134,11 +134,15 @@ func (d *windowsDriver) apply(cfg Config, plan upPlan) error {
 	}
 
 	luid := winipcfg.LUID(native.LUID())
-	if err := luid.SetIPAddresses([]netip.Prefix{plan.Address}); err != nil {
+	addresses, prefixes := []netip.Prefix{plan.Address}, plan.Prefixes
+	if _, err := luid.IPInterface(winipcfg.AddressFamily(windows.AF_INET6)); err == nil {
+		addresses, prefixes = blockIPv6(plan)
+	}
+	if err := luid.SetIPAddresses(addresses); err != nil {
 		return err
 	}
 	var routes []*winipcfg.RouteData
-	for _, p := range plan.Prefixes {
+	for _, p := range prefixes {
 		routes = append(routes, &winipcfg.RouteData{Destination: p, NextHop: unspecifiedOf(p.Addr())})
 	}
 	if err := luid.AddRoutes(routes); err != nil {

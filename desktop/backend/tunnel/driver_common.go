@@ -35,6 +35,8 @@ type driverState struct {
 	DNSRuleKey string `json:"dnsRuleKey,omitempty"`
 }
 
+var ipv6BlockAddress = netip.MustParsePrefix("fd00:6c61:7474:65::1/128")
+
 var (
 	errDriverClosed = errors.New("tunnel helper is shutting down")
 	errStuckDNSRule = errors.New("previous dns rule could not be removed")
@@ -192,6 +194,19 @@ func routePrefixes(allowedIPs []string) ([]netip.Prefix, error) {
 func routesEverything(prefixes []netip.Prefix) bool {
 	has := func(p string) bool { return slices.Contains(prefixes, netip.MustParsePrefix(p)) }
 	return has("0.0.0.0/1") && has("128.0.0.0/1") || has("::/1") && has("8000::/1")
+}
+
+func blockIPv6(plan upPlan) (addresses, routes []netip.Prefix) {
+	addresses, routes = []netip.Prefix{plan.Address}, slices.Clone(plan.Prefixes)
+	if !plan.Address.Addr().Is4() || !routesEverything(routes) {
+		return addresses, routes
+	}
+	for _, half := range []string{"::/1", "8000::/1"} {
+		if prefix := netip.MustParsePrefix(half); !slices.Contains(routes, prefix) {
+			routes = append(routes, prefix)
+		}
+	}
+	return append(addresses, ipv6BlockAddress), routes
 }
 
 func uapiConfig(cfg Config, endpoint netip.AddrPort) (string, error) {
