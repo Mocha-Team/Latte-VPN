@@ -82,6 +82,7 @@ type Client struct {
 	baseURL string
 	apiKey  func() string
 	http    *http.Client
+	ipv4    *http.Client
 }
 
 func New(baseURL string, apiKey func() string, httpClient *http.Client) (*Client, error) {
@@ -104,7 +105,19 @@ func New(baseURL string, apiKey func() string, httpClient *http.Client) (*Client
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 30 * time.Second, CheckRedirect: sameOriginOnly}
 	}
-	return &Client{baseURL: baseURL, apiKey: apiKey, http: httpClient}, nil
+	return &Client{baseURL: baseURL, apiKey: apiKey, http: httpClient, ipv4: ipv4Only(httpClient)}, nil
+}
+
+func ipv4Only(base *http.Client) *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
+	transport.DialContext = func(ctx context.Context, _, address string) (net.Conn, error) {
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, "tcp4", address)
+	}
+	client := *base
+	client.Transport = transport
+	return &client
 }
 
 func sameOriginOnly(req *http.Request, via []*http.Request) error {
@@ -219,7 +232,9 @@ func (c *Client) PublicIP(ctx context.Context) (string, error) {
 	var out struct {
 		IP string `json:"ip"`
 	}
-	err := c.do(ctx, http.MethodGet, "/api/vpn/ip", nil, &out)
+	v4 := *c
+	v4.http = c.ipv4
+	err := v4.do(ctx, http.MethodGet, "/api/vpn/ip", nil, &out)
 	return out.IP, err
 }
 
