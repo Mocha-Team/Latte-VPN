@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"slices"
 
+	"latte-vpn/backend/autostart"
 	"latte-vpn/backend/tunnel"
 
 	"github.com/wailsapp/wails/v2"
@@ -50,6 +52,7 @@ func main() {
 		AssetServer:       &assetserver.Options{Assets: assets},
 		BackgroundColour:  &options.RGBA{R: 12, G: 10, B: 9, A: 255},
 		HideWindowOnClose: true,
+		StartHidden:       slices.Contains(os.Args, autostart.Flag),
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "latte-vpn",
 			OnSecondInstanceLaunch: func(options.SecondInstanceData) {

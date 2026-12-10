@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -186,6 +187,11 @@ func routePrefixes(allowedIPs []string) ([]netip.Prefix, error) {
 		}
 	}
 	return out, nil
+}
+
+func routesEverything(prefixes []netip.Prefix) bool {
+	has := func(p string) bool { return slices.Contains(prefixes, netip.MustParsePrefix(p)) }
+	return has("0.0.0.0/1") && has("128.0.0.0/1") || has("::/1") && has("8000::/1")
 }
 
 func uapiConfig(cfg Config, endpoint netip.AddrPort) (string, error) {

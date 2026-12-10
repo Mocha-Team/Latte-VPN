@@ -8,10 +8,14 @@ import (
 )
 
 type Store struct {
-	BaseURL    string `json:"baseUrl,omitempty"`
-	LocationID string `json:"locationId,omitempty"`
-	DeviceID   string `json:"deviceId,omitempty"`
-	DeviceName string `json:"deviceName,omitempty"`
+	BaseURL     string   `json:"baseUrl,omitempty"`
+	LocationID  string   `json:"locationId,omitempty"`
+	ProfileID   string   `json:"profileId,omitempty"`
+	DeviceID    string   `json:"deviceId,omitempty"`
+	DeviceName  string   `json:"deviceName,omitempty"`
+	CustomDNS   []string `json:"customDns,omitempty"`
+	AutoConnect bool     `json:"autoConnect,omitempty"`
+	KillSwitch  bool     `json:"killSwitch,omitempty"`
 }
 
 var Dir = defaultDir

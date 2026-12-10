@@ -20,6 +20,7 @@ type Config struct {
 	Endpoint        string
 	AllowedIPs      []string
 	Keepalive       int
+	KillSwitch      bool
 }
 
 type State struct {

@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
+	"golang.zx2c4.com/wireguard/windows/tunnel/firewall"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
@@ -81,7 +82,23 @@ func (d *windowsDriver) Up(cfg Config) error {
 	if err := requireWintun(); err != nil {
 		return err
 	}
-	return d.bringUp(cfg, d.teardown, func(plan upPlan) error { return d.apply(cfg, plan) })
+	cfg = holdKillSwitch(cfg)
+	err := d.bringUp(cfg, d.release, func(plan upPlan) error { return d.apply(cfg, plan) })
+	if err != nil {
+		firewall.DisableFirewall()
+	}
+	return err
+}
+
+func holdKillSwitch(cfg Config) Config {
+	if cfg.KillSwitch {
+		if endpoint, err := resolveEndpoint(cfg.Endpoint); err == nil {
+			cfg.Endpoint = endpoint.String()
+			return cfg
+		}
+	}
+	firewall.DisableFirewall()
+	return cfg
 }
 
 func (d *windowsDriver) apply(cfg Config, plan upPlan) error {
@@ -145,7 +162,29 @@ func (d *windowsDriver) apply(cfg Config, plan upPlan) error {
 	if err := applyWindowsDNS(luid, cfg.DNS); err != nil {
 		return err
 	}
-	return d.addDNSRule(&st, cfg.DNS)
+	if err := d.addDNSRule(&st, cfg.DNS); err != nil {
+		return err
+	}
+	firewall.DisableFirewall()
+	if !cfg.KillSwitch || !routesEverything(plan.Prefixes) {
+		return nil
+	}
+	return enableKillSwitch(luid, cfg.DNS)
+}
+
+func enableKillSwitch(luid winipcfg.LUID, servers []string) error {
+	var allowed []netip.Addr
+	for _, s := range servers {
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			return err
+		}
+		allowed = append(allowed, addr)
+	}
+	if err := firewall.EnableFirewall(uint64(luid), false, allowed); err != nil {
+		return fmt.Errorf("kill switch: %w", err)
+	}
+	return nil
 }
 
 func applyWindowsDNS(luid winipcfg.LUID, servers []string) error {
@@ -224,6 +263,11 @@ func (d *windowsDriver) Close() error {
 }
 
 func (d *windowsDriver) teardown() error {
+	firewall.DisableFirewall()
+	return d.release()
+}
+
+func (d *windowsDriver) release() error {
 	if d.dev != nil {
 		d.dev.Close()
 		d.dev = nil

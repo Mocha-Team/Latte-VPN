@@ -206,6 +206,7 @@ func installService() error {
 		DisplayName: "Latte VPN helper",
 		Description: "Creates the Latte VPN network tunnel for the Latte VPN app.",
 		StartType:   mgr.StartAutomatic,
+		SidType:     windows.SERVICE_SID_TYPE_UNRESTRICTED,
 	}
 	service, err := manager.OpenService(serviceName)
 	if err == nil {
@@ -230,6 +231,7 @@ func installService() error {
 		current.DisplayName = config.DisplayName
 		current.Description = config.Description
 		current.StartType = config.StartType
+		current.SidType = config.SidType
 		current.BinaryPathName = windows.EscapeArg(exe) + " --helper"
 		if err := service.UpdateConfig(current); err != nil {
 			service.Close()

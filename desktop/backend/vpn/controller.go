@@ -27,7 +27,11 @@ const (
 	maxDeviceNameLength   = 64
 	nameSuffixLength      = 5
 	downAttempts          = 3
+	autoConnectAttempts   = 12
+	maxAutoConnectBackoff = 30
 )
+
+var permanentCodes = []string{CodeNotSignedIn, CodeUnauthorized, CodeHelperMissing, CodeHelperOutdated, CodeBlocked, CodeInvalidConfig, CodeProfileNotFound}
 
 type Deps struct {
 	NewAPI          func(baseURL string, key func() string) (API, error)
@@ -55,6 +59,7 @@ type Controller struct {
 	watcher    *usage.Watcher
 	tasks      sync.WaitGroup
 	retryDelay time.Duration
+	quit       chan struct{}
 
 	op sync.Mutex
 
@@ -69,10 +74,11 @@ type Controller struct {
 	source      string
 	profileID   string
 	helperError string
+	userActed   bool
 }
 
 func New(deps Deps) *Controller {
-	c := &Controller{deps: deps, retryDelay: time.Second}
+	c := &Controller{deps: deps, retryDelay: time.Second, quit: make(chan struct{})}
 	if key, err := deps.Secrets.LoadKey(); err == nil {
 		c.key = strings.TrimSpace(key)
 	}
@@ -102,17 +108,82 @@ func (c *Controller) Startup() {
 		c.watcher.Start(c.pollInterval)
 	}
 	c.goTracked(func() {
-		c.op.Lock()
-		defer c.op.Unlock()
-		if state, err := c.deps.Tunnel.Status(); err == nil && state.Connected {
-			_ = c.deps.Tunnel.Down()
-		}
-		c.emitStatus()
+		c.dropStaleTunnel()
+		c.autoConnect()
 	})
+}
+
+func (c *Controller) dropStaleTunnel() {
+	c.op.Lock()
+	defer c.op.Unlock()
+	if state, err := c.deps.Tunnel.Status(); err == nil && state.Connected {
+		_ = c.deps.Tunnel.Down()
+	}
+	c.emitStatus()
+}
+
+func (c *Controller) autoConnect() {
+	delay := 3 * c.retryDelay
+	for attempt := 1; ; attempt++ {
+		err := c.tryAutoConnect()
+		if err == nil {
+			return
+		}
+		if attempt == autoConnectAttempts || permanent(err) {
+			c.ReportError(err)
+			c.deps.Notify("Latte VPN", "Could not connect on startup. Your traffic is not protected.")
+			return
+		}
+		select {
+		case <-c.quit:
+			return
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, maxAutoConnectBackoff*c.retryDelay)
+	}
+}
+
+func permanent(err error) bool {
+	var own *Error
+	return errors.As(err, &own) && slices.Contains(permanentCodes, own.Code)
+}
+
+func (c *Controller) tryAutoConnect() error {
+	c.op.Lock()
+	defer c.op.Unlock()
+	c.mu.Lock()
+	cancelled := c.closing || c.userActed
+	c.mu.Unlock()
+	cfg, err := c.deps.Settings.Load()
+	if cancelled || err != nil || !cfg.AutoConnect {
+		return nil
+	}
+	var connect func(string) error
+	target := cfg.ProfileID
+	switch {
+	case target != "":
+		connect = c.connectProfileLocked
+	case cfg.LocationID != "" && c.signedIn():
+		connect, target = c.connectLocked, cfg.LocationID
+	default:
+		return nil
+	}
+	c.update(func() { c.connecting = true })
+	defer c.update(func() { c.connecting = false })
+	return connect(target)
+}
+
+func (c *Controller) markUserActed() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.userActed = true
 }
 
 func (c *Controller) Shutdown() {
 	c.mu.Lock()
+	if !c.closing {
+		close(c.quit)
+	}
 	c.closing = true
 	c.mu.Unlock()
 	c.watcher.Stop()
@@ -415,6 +486,7 @@ func (c *Controller) SignIn(apiKey string) error {
 }
 
 func (c *Controller) SignOut() error {
+	c.markUserActed()
 	c.op.Lock()
 	defer c.op.Unlock()
 	if err := c.downAccountLocked(); err != nil {
@@ -489,12 +561,14 @@ func (c *Controller) Usage() (UsageInfo, error) {
 }
 
 func (c *Controller) Disconnect() error {
+	c.markUserActed()
 	c.op.Lock()
 	defer c.op.Unlock()
 	return c.downLocked()
 }
 
 func (c *Controller) Connect(nodeID string) error {
+	c.markUserActed()
 	c.op.Lock()
 	defer c.op.Unlock()
 	c.update(func() { c.connecting = true })
@@ -585,12 +659,20 @@ func (c *Controller) establish(ctx context.Context, client API, cfg config.Store
 	}); err != nil {
 		return err
 	}
-	cfg.LocationID = nodeID
+	cfg.LocationID, cfg.ProfileID = nodeID, ""
 	_ = c.deps.Settings.Save(cfg)
 	return nil
 }
 
 func (c *Controller) bringUp(cfg tunnel.Config) error {
+	prefs, err := c.deps.Settings.Load()
+	if err != nil {
+		return newError(CodeStorage, err.Error())
+	}
+	if dns := routedDNS(prefs.CustomDNS, cfg.Address, cfg.AllowedIPs); len(dns) > 0 {
+		cfg.DNS = dns
+	}
+	cfg.KillSwitch = prefs.KillSwitch
 	if err := c.deps.Tunnel.Up(cfg); err != nil {
 		return newError(CodeTunnelFailed, err.Error())
 	}

@@ -116,6 +116,7 @@ Section "uninstall"
     Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
     Delete "$INSTDIR\wintun.dll"
     Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Latte VPN"
 
     !insertmacro wails.deleteUninstaller
 

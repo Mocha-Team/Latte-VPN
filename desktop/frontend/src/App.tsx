@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { Titlebar } from "./Titlebar";
 import { Home } from "./Home";
+import { Settings } from "./Settings";
 import { useVpn } from "./hooks";
 import { ToastStack, type Notice, type NoticeTone } from "./components/Toasts";
 import { Startup } from "./components/Startup";
@@ -18,6 +19,9 @@ export default function App() {
     setNotices((list) => [...list, { id, text, tone }].slice(-3));
   }, []);
 
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+
   const dismissNotice = useCallback((id: number) => setNotices((list) => list.filter((n) => n.id !== id)), []);
 
   const finishSetup = useCallback(() => {
@@ -29,6 +33,7 @@ export default function App() {
   const { status } = vpn;
 
   let screen;
+  let atHome = false;
   if (status === null && vpn.statusFailed) {
     screen = (
       <div role="alert" className="rise-in flex h-full flex-col items-center justify-center gap-4 px-8 text-center">
@@ -44,13 +49,15 @@ export default function App() {
   } else if (!setupDone && (!status.signedIn || vpn.needsHelper)) {
     screen = <Welcome vpn={vpn} onDone={finishSetup} />;
   } else {
+    atHome = true;
     screen = <Home vpn={vpn} />;
   }
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-mocha-bg pt-9 font-ui text-mocha-primary">
-      <Titlebar onSignOut={status?.signedIn ? () => void vpn.signOut() : undefined} />
+      <Titlebar onSignOut={status?.signedIn ? () => void vpn.signOut() : undefined} onSettings={atHome ? () => setSettingsOpen(true) : undefined} />
       {screen}
+      {atHome && settingsOpen && <Settings onClose={closeSettings} />}
       <ToastStack notices={notices} onDismiss={dismissNotice} />
     </div>
   );

@@ -62,10 +62,15 @@ func (c *Controller) DeleteProfile(id string) error {
 	if err := c.deps.Profiles.Delete(id); err != nil {
 		return profileError(err)
 	}
+	if cfg, err := c.deps.Settings.Load(); err == nil && cfg.ProfileID == id {
+		cfg.ProfileID = ""
+		_ = c.deps.Settings.Save(cfg)
+	}
 	return nil
 }
 
 func (c *Controller) ConnectProfile(id string) error {
+	c.markUserActed()
 	c.op.Lock()
 	defer c.op.Unlock()
 	c.update(func() { c.connecting = true })
@@ -78,11 +83,11 @@ func (c *Controller) connectProfileLocked(id string) error {
 	if err := c.checkHelper(); err != nil {
 		return err
 	}
-	cfg, err := c.deps.Profiles.Config(id)
+	profile, err := c.deps.Profiles.Config(id)
 	if err != nil {
 		return profileError(err)
 	}
-	if err := c.bringUp(cfg); err != nil {
+	if err := c.bringUp(profile); err != nil {
 		c.failConnect()
 		return err
 	}
@@ -91,5 +96,9 @@ func (c *Controller) connectProfileLocked(id string) error {
 		c.source = sourceProfile
 		c.profileID = id
 	})
+	if cfg, err := c.deps.Settings.Load(); err == nil {
+		cfg.ProfileID = id
+		_ = c.deps.Settings.Save(cfg)
+	}
 	return nil
 }
