@@ -1,0 +1,70 @@
+name: release app
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: App to release
+        type: choice
+        options:
+          - windows
+          - android
+        required: true
+      bump:
+        description: Version bump
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+        default: patch
+permissions:
+  contents: read
+concurrency:
+  group: release-app
+jobs:
+  tag:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    env:
+      APP: ${{ inputs.app }}
+      BUMP: ${{ inputs.bump }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - name: next version
+        shell: bash
+        run: |
+          if [ "$APP" = "android" ]; then prefix="android-v"; workflow="android.yml"; else prefix="windows-v"; workflow="release.yml"; fi
+          last="$(git tag --list "${prefix}[0-9]*" | sed "s/^${prefix}//" | grep -Ex '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1 || true)"
+          IFS=. read -r major minor patch <<< "${last:-0.0.0}"
+          case "$BUMP" in
+            major) version="$((major + 1)).0.0" ;;
+            minor) version="$major.$((minor + 1)).0" ;;
+            *) version="$major.$minor.$((patch + 1))" ;;
+          esac
+          {
+            echo "VERSION=$version"
+            echo "TAG=$prefix$version"
+            echo "WORKFLOW=$workflow"
+          } >> "$GITHUB_ENV"
+      - name: bump android version
+        if: inputs.app == 'android'
+        working-directory: mobile
+        run: |
+          node -e 'const fs = require("fs"); const c = JSON.parse(fs.readFileSync("app.json")); c.expo.version = process.env.VERSION; fs.writeFileSync("app.json", JSON.stringify(c, null, 2) + "\n")'
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git diff --quiet || git commit -am "bump android version to $VERSION"
+          git push origin HEAD:master
+      - name: tag and build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git tag "$TAG"
+          git push origin "$TAG"
+          gh workflow run "$WORKFLOW" --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f dry_run=false

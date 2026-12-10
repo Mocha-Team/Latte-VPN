@@ -1,0 +1,57 @@
+name: build
+on:
+  push:
+    branches:
+      - "**"
+    paths:
+      - "desktop/**"
+  pull_request:
+    paths:
+      - "desktop/**"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  NSIS_VERSION: 3.11.0
+jobs:
+  app:
+    defaults:
+      run:
+        working-directory: desktop
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: "1.25"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/frontend/package-lock.json
+      - name: install nsis
+        run: choco install nsis --version=$env:NSIS_VERSION -y
+      - name: add nsis to path
+        run: Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files (x86)\NSIS"
+      - name: fetch wintun
+        run: ./build/windows/fetch-wintun.ps1
+      - name: install wails
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.15.0
+      - name: build
+        run: wails build -nsis
+      - name: type check frontend
+        run: npx tsc --noEmit
+        working-directory: desktop/frontend
+      - name: go vet
+        run: go vet ./...
+      - name: upload artifact
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: latte-vpn-Windows
+          path: desktop/build/bin/latte-vpn-windows-amd64-setup.exe
+          if-no-files-found: error

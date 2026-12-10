@@ -1,0 +1,235 @@
+name: android
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "android-v*"
+    paths:
+      - "mobile/**"
+  pull_request:
+    paths:
+      - "mobile/**"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Validate the tag and version only, skip the EAS build, release and submit
+        type: boolean
+        default: true
+      profile:
+        description: EAS build profile
+        type: choice
+        options:
+          - preview
+          - production
+        default: preview
+      submit:
+        description: Submit the production build to the Play Console internal track
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+env:
+  EAS_CLI_VERSION: 27.7.2
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: install
+        run: npm ci
+      - name: type check
+        run: npx tsc --noEmit
+      - name: lint
+        run: npx eslint .
+      - name: prebuild
+        run: npx expo prebuild --platform android --no-install --clean
+  native-compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: install
+        working-directory: mobile
+        run: npm ci
+      - name: prebuild
+        working-directory: mobile
+        run: npx expo prebuild --platform android --no-install --clean
+      - name: compile debug build
+        working-directory: mobile/android
+        run: |
+          if [ -z "$ANDROID_HOME" ]; then
+            echo "ANDROID_HOME is not set on this runner" >&2
+            exit 1
+          fi
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          ./gradlew :app:assembleDebug --no-daemon
+  release:
+    needs: check
+    timeout-minutes: 150
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/android-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'preview' }}
+      SUBMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.submit }}
+      REF_TYPE: ${{ github.ref_type }}
+      REF_NAME: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 22
+      - name: resolve version
+        run: |
+          app_version="$(node -p 'require("./mobile/app.json").expo.version')"
+          if [ "$REF_TYPE" = "tag" ]; then
+            tag="$REF_NAME"
+            if ! echo "$tag" | grep -Eq '^android-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+              echo "tag $tag is not android-vX.Y.Z" >&2
+              exit 1
+            fi
+            version="${tag#android-v}"
+          elif [ "$DRY_RUN" = "true" ]; then
+            version="$app_version"
+            tag="android-v$version"
+          else
+            echo "a release run needs an android-v* tag ref" >&2
+            exit 1
+          fi
+          if [ "${version%%-*}" != "$app_version" ]; then
+            echo "tag version $version does not match app.json version $app_version" >&2
+            exit 1
+          fi
+          case "$PROFILE" in
+            preview) extension="apk" ;;
+            production) extension="aab" ;;
+            *)
+              echo "unknown profile $PROFILE" >&2
+              exit 1
+              ;;
+          esac
+          if [ "$DRY_RUN" != "true" ]; then
+            if ! node -e 'process.exit(require("./mobile/app.json").expo.extra?.eas?.projectId ? 0 : 1)'; then
+              echo "run eas init in mobile and commit extra.eas.projectId before releasing" >&2
+              exit 1
+            fi
+          fi
+          if [[ "$tag" == *-* ]]; then channel="--prerelease"; else channel="--latest=false"; fi
+          {
+            echo "TAG=$tag"
+            echo "VERSION=$version"
+            echo "EXTENSION=$extension"
+            echo "CHANNEL=$channel"
+            echo "BUILD_JSON=$RUNNER_TEMP/build.json"
+          } >> "$GITHUB_ENV"
+      - name: install
+        if: env.DRY_RUN != 'true'
+        working-directory: mobile
+        run: npm ci
+      - name: eas build
+        if: env.DRY_RUN != 'true'
+        working-directory: mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "set the EXPO_TOKEN repository secret before releasing" >&2
+            exit 1
+          fi
+          npx --yes "eas-cli@$EAS_CLI_VERSION" build --platform android --profile "$PROFILE" --non-interactive --json > "$BUILD_JSON"
+          jq -e '.[0].status == "FINISHED"' "$BUILD_JSON" > /dev/null
+      - name: fetch and verify artifact
+        if: env.DRY_RUN != 'true'
+        run: |
+          url="$(jq -er '.[0].artifacts.buildUrl' "$BUILD_JSON")"
+          case "$url" in
+            https://*) ;;
+            *)
+              echo "build url is not https" >&2
+              exit 1
+              ;;
+          esac
+          mkdir dist
+          file="dist/latte-vpn-$VERSION.$EXTENSION"
+          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --output "$file" "$url"
+          size="$(stat -c %s "$file")"
+          if [ "$size" -lt 1048576 ]; then
+            echo "artifact is only $size bytes" >&2
+            exit 1
+          fi
+          if [ "$(head -c 4 "$file" | od -An -tx1 | tr -d ' \n')" != "504b0304" ]; then
+            echo "artifact is not a zip archive" >&2
+            exit 1
+          fi
+          if [ "$EXTENSION" = "apk" ]; then entry="AndroidManifest.xml"; else entry="BundleConfig.pb"; fi
+          unzip -l "$file" | grep -q "$entry"
+          (cd dist && sha256sum "latte-vpn-$VERSION.$EXTENSION" > SHA256SUMS && cat SHA256SUMS)
+      - name: create release
+        if: env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            previous="$(git describe --tags --abbrev=0 --match 'android-v*' "$TAG^" 2>/dev/null || true)"
+            if [ -z "$previous" ]; then range="$TAG"; else range="$previous..$TAG"; fi
+            git log "$range" --pretty=format:'- %s (%h)' --no-merges --invert-grep --grep='^bump android version' -- mobile > notes.md
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "Android $VERSION" --notes-file notes.md --verify-tag "$CHANNEL"
+          fi
+      - name: prepare play submission
+        if: env.DRY_RUN != 'true' && env.PROFILE == 'production' && env.SUBMIT == 'true'
+        working-directory: mobile
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
+            echo "submit was requested but the PLAY_SERVICE_ACCOUNT_JSON secret is empty" >&2
+            exit 1
+          fi
+          (umask 077; printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" > play-service-account.json)
+          echo "SUBMIT_READY=true" >> "$GITHUB_ENV"
+      - name: eas submit
+        if: env.SUBMIT_READY == 'true'
+        working-directory: mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          build_id="$(jq -er '.[0].id' "$BUILD_JSON")"
+          npx --yes "eas-cli@$EAS_CLI_VERSION" submit --platform android --profile production --id "$build_id" --non-interactive
+      - name: remove play service account
+        if: always()
+        run: rm -f mobile/play-service-account.json

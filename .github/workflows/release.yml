@@ -1,0 +1,151 @@
+name: release
+on:
+  push:
+    tags:
+      - "windows-v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build unsigned and skip signing, notarization and upload
+        type: boolean
+        default: true
+      prerelease:
+        description: Publish the release as a prerelease
+        type: boolean
+        default: false
+permissions:
+  contents: read
+env:
+  LDFLAGS_PACKAGE: latte-vpn/backend/updater
+  NSIS_VERSION: 3.11.0
+  UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      core_version: ${{ steps.resolve.outputs.core_version }}
+      release: ${{ steps.resolve.outputs.release }}
+    steps:
+      - id: resolve
+        shell: bash
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            version="0.0.0"
+            release="false"
+          else
+            if [ "$REF_TYPE" != "tag" ]; then
+              echo "a release run needs a windows-v* tag ref" >&2
+              exit 1
+            fi
+            version="${REF_NAME#windows-v}"
+            release="true"
+          fi
+          if [ "$release" = "true" ] && [ -z "$UPDATE_PUBLIC_KEY" ]; then
+            echo "set the UPDATE_PUBLIC_KEY repository variable before releasing" >&2
+            exit 1
+          fi
+          if ! echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "version $version is not x.y.z" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "core_version=${version%%-*}" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+  windows:
+    defaults:
+      run:
+        working-directory: desktop
+    needs: meta
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      CORE_VERSION: ${{ needs.meta.outputs.core_version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: "1.25"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/frontend/package-lock.json
+      - name: install nsis
+        run: choco install nsis --version=$env:NSIS_VERSION -y
+      - name: add nsis to path
+        run: Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files (x86)\NSIS"
+      - name: install wails
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.15.0
+      - name: stamp version
+        shell: bash
+        run: node -e 'const fs = require("fs"); const c = JSON.parse(fs.readFileSync("wails.json")); c.info.productVersion = process.env.CORE_VERSION; fs.writeFileSync("wails.json", JSON.stringify(c, null, 2) + "\n")'
+      - name: fetch wintun
+        run: ./build/windows/fetch-wintun.ps1
+      - name: build app and installer
+        shell: bash
+        run: wails build -nsis -ldflags "-X ${LDFLAGS_PACKAGE}.Version=${VERSION} -X ${LDFLAGS_PACKAGE}.Repo=${GITHUB_REPOSITORY} -X ${LDFLAGS_PACKAGE}.PublicKey=${UPDATE_PUBLIC_KEY}"
+      - name: upload installer
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: release-windows
+          path: desktop/build/bin/latte-vpn-windows-amd64-setup.exe
+          if-no-files-found: error
+  publish:
+    needs: [meta, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE: ${{ needs.meta.outputs.release }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: "1.25"
+      - name: download assets
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: write checksums
+        working-directory: dist
+        run: |
+          sha256sum latte-vpn-* > SHA256SUMS
+          cat SHA256SUMS
+      - name: sign checksums
+        if: env.RELEASE == 'true'
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          RELEASE_VERSION: ${{ needs.meta.outputs.version }}
+        working-directory: desktop
+        run: go run ./tools/updatekey sign ../dist/SHA256SUMS --version "$RELEASE_VERSION"
+      - name: keep dry run assets
+        if: env.RELEASE != 'true'
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: dry-run-assets
+          path: dist/*
+          if-no-files-found: error
+      - name: create release
+        if: env.RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease }}
+          RELEASE_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          previous="$(git describe --tags --abbrev=0 --match 'windows-v*' "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
+          if [ -z "$previous" ]; then range="$GITHUB_REF_NAME"; else range="$previous..$GITHUB_REF_NAME"; fi
+          git log "$range" --pretty=format:'- %s (%h)' --no-merges -- desktop > notes.md
+          if [ "$PRERELEASE" = "true" ] || [[ "$GITHUB_REF_NAME" == *-* ]]; then channel="--prerelease"; else channel="--latest"; fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Windows $RELEASE_VERSION" --notes-file notes.md "$channel" dist/*
