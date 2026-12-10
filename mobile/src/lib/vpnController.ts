@@ -1,6 +1,6 @@
 import { ApiError, messageFor, type Device, type DeviceConfig, type DeviceWithConfig, type RegisterInput, type Usage } from "./api";
 import type { StoredDevice } from "./deviceStore";
-import type { MonitorConfig, TunnelConfig } from "../../modules/latte-wireguard/src/validation";
+import { cidrContains, type MonitorConfig, type TunnelConfig } from "../../modules/latte-wireguard/src/validation";
 
 const MAX_NAME_LENGTH = 64;
 const SUFFIX_LENGTH = 5;
@@ -54,6 +54,7 @@ export type VpnDeps = {
     setActive: (id: string | null) => Promise<void>;
   };
   notifications: { requestPermission: () => Promise<boolean> };
+  customDns: () => Promise<string[]>;
   getApiKey: () => string | null;
   baseUrl: string;
   hostname: () => string;
@@ -144,6 +145,14 @@ export function createVpnController(deps: VpnDeps) {
     return run;
   }
 
+  async function withCustomDns(tunnel: TunnelConfig): Promise<TunnelConfig> {
+    const ipv6 = tunnel.address.includes(":");
+    const dns = (await deps.customDns()).filter(
+      (server) => server.includes(":") === ipv6 && tunnel.allowedIps.some((cidr) => cidrContains(cidr, server)),
+    );
+    return dns.length > 0 ? { ...tunnel, dns } : tunnel;
+  }
+
   async function askForNotifications() {
     if (notificationsAsked) return;
     notificationsAsked = true;
@@ -229,7 +238,7 @@ export function createVpnController(deps: VpnDeps) {
 
       const { config } = attached;
       await deps.wireguard.up(
-        {
+        await withCustomDns({
           privateKey: attached.keys.privateKey,
           address: config.address,
           dns: config.dns,
@@ -238,7 +247,7 @@ export function createVpnController(deps: VpnDeps) {
           endpoint: config.endpoint,
           allowedIps: config.allowedIps,
           keepalive: config.keepalive,
-        },
+        }),
         { baseUrl: deps.baseUrl, apiKey, connectedIntervalSeconds: CONNECTED_INTERVAL_SECONDS },
       );
       try {
@@ -286,7 +295,7 @@ export function createVpnController(deps: VpnDeps) {
     try {
       if (!(await deps.wireguard.requestPermission())) throw new VpnError("vpn_permission_denied");
       mutated = true;
-      await deps.wireguard.up(tunnel, null);
+      await deps.wireguard.up(await withCustomDns(tunnel), null);
       await confirmStillUp();
       await deps.profiles.setActive(id).catch(() => undefined);
       setState({ connected: true, source: "profile", profileId: id, blocked: null, error: null });

@@ -6,6 +6,7 @@ import { LatteTab } from "../components/LatteTab";
 import { RiseIn } from "../components/Motion";
 import { Orb } from "../components/Orb";
 import { UpdateNotice } from "../components/UpdateNotice";
+import { SettingsButton } from "../components/SettingsButton";
 import { SignOutButton } from "../components/SignOutButton";
 import type { OrbMode } from "../components/OrbGlobe";
 import { Notice, Screen, Tabs, TextButton } from "../components/ui";
@@ -70,6 +71,7 @@ function MainScreen() {
   return (
     <Screen>
       {vpn.signedIn ? <SignOutButton /> : null}
+      <SettingsButton />
       <ScrollView
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"

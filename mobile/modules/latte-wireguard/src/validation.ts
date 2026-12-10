@@ -45,6 +45,20 @@ export function isIp(value: string) {
   return isIpv4(value) || isIpv6(value);
 }
 
+function ipBits(ip: string) {
+  if (isIpv4(ip)) return ip.split(".").map((part) => Number(part).toString(2).padStart(8, "0")).join("");
+  const [head, tail] = ip.split("::").map((half) => half.split(":").filter(Boolean));
+  const groups = tail === undefined ? head : [...head, ...Array<string>(8 - head.length - tail.length).fill("0"), ...tail];
+  return groups.map((group) => parseInt(group, 16).toString(2).padStart(16, "0")).join("");
+}
+
+export function cidrContains(cidr: string, ip: string) {
+  const [base, prefix] = cidr.split("/");
+  const baseBits = ipBits(base);
+  const bits = ipBits(ip);
+  return baseBits.length === bits.length && bits.startsWith(baseBits.slice(0, Number(prefix)));
+}
+
 function isCidr(value: string) {
   const slash = value.lastIndexOf("/");
   if (slash < 0) return false;

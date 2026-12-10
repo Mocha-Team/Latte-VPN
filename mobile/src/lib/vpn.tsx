@@ -14,6 +14,7 @@ import * as wireguard from "../../modules/latte-wireguard";
 import { ApiError, createApi, DEFAULT_BASE_URL, type Location, type Usage } from "./api";
 import { useAuth } from "./auth";
 import { deviceStore } from "./deviceStore";
+import { dnsStore } from "./dns";
 import { errorText, isCapped } from "./format";
 import { profileStore, type Profile } from "./profiles";
 import { useToast } from "./toast";
@@ -65,6 +66,7 @@ function createServices(getKey: () => string | null) {
     wireguard,
     profiles: profileStore,
     notifications: { requestPermission: wireguard.requestNotificationPermission },
+    customDns: dnsStore.get,
     getApiKey: getKey,
     baseUrl: DEFAULT_BASE_URL,
     hostname: () => preferredDeviceName(Device.modelName, Device.deviceName),
