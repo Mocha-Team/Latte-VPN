@@ -1,6 +1,6 @@
 import { ApiError, messageFor, type Device, type DeviceConfig, type DeviceWithConfig, type RegisterInput, type Usage } from "./api";
 import type { StoredDevice } from "./deviceStore";
-import { cidrContains, type MonitorConfig, type TunnelConfig } from "../../modules/latte-wireguard/src/validation";
+import { blockIpv6, cidrContains, type MonitorConfig, type TunnelConfig } from "../../modules/latte-wireguard/src/validation";
 
 const MAX_NAME_LENGTH = 64;
 const SUFFIX_LENGTH = 5;
@@ -145,12 +145,12 @@ export function createVpnController(deps: VpnDeps) {
     return run;
   }
 
-  async function withCustomDns(tunnel: TunnelConfig): Promise<TunnelConfig> {
+  async function prepareTunnel(tunnel: TunnelConfig): Promise<TunnelConfig> {
     const ipv6 = tunnel.address.includes(":");
     const dns = (await deps.customDns()).filter(
       (server) => server.includes(":") === ipv6 && tunnel.allowedIps.some((cidr) => cidrContains(cidr, server)),
     );
-    return dns.length > 0 ? { ...tunnel, dns } : tunnel;
+    return blockIpv6(dns.length > 0 ? { ...tunnel, dns } : tunnel);
   }
 
   async function askForNotifications() {
@@ -238,7 +238,7 @@ export function createVpnController(deps: VpnDeps) {
 
       const { config } = attached;
       await deps.wireguard.up(
-        await withCustomDns({
+        await prepareTunnel({
           privateKey: attached.keys.privateKey,
           address: config.address,
           dns: config.dns,
@@ -295,7 +295,7 @@ export function createVpnController(deps: VpnDeps) {
     try {
       if (!(await deps.wireguard.requestPermission())) throw new VpnError("vpn_permission_denied");
       mutated = true;
-      await deps.wireguard.up(await withCustomDns(tunnel), null);
+      await deps.wireguard.up(await prepareTunnel(tunnel), null);
       await confirmStillUp();
       await deps.profiles.setActive(id).catch(() => undefined);
       setState({ connected: true, source: "profile", profileId: id, blocked: null, error: null });

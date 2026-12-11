@@ -26,7 +26,7 @@ const LAST_LABEL_STARTS_WITH_LETTER = /(?:^|\.)[A-Za-z][0-9A-Za-z-]*\.?$/;
 const ENDPOINT =/^(?:\[([0-9a-fA-F:]+)\]|([A-Za-z0-9.-]+)):(\d{1,5})$/;
 const PREFIX = /^\d{1,3}$/;
 const API_KEY = /^[\x21-\x7e]{1,512}$/;
-const MAX_LIST = 64;
+const MAX_LIST = 65;
 
 function isIpv4(value: string) {
   return IPV4.test(value);
@@ -57,6 +57,16 @@ export function cidrContains(cidr: string, ip: string) {
   const baseBits = ipBits(base);
   const bits = ipBits(ip);
   return baseBits.length === bits.length && bits.startsWith(baseBits.slice(0, Number(prefix)));
+}
+
+function routesAllIpv4(cidrs: string[]) {
+  const covers = (ip: string, bits: number) => cidrs.some((cidr) => cidr.endsWith(`/${bits}`) && cidrContains(cidr, ip));
+  return covers("0.0.0.0", 0) || (covers("0.0.0.0", 1) && covers("128.0.0.0", 1));
+}
+
+export function blockIpv6(config: TunnelConfig): TunnelConfig {
+  if (!routesAllIpv4(config.allowedIps) || config.allowedIps.includes("::/0")) return config;
+  return { ...config, allowedIps: [...config.allowedIps, "::/0"] };
 }
 
 function isCidr(value: string) {

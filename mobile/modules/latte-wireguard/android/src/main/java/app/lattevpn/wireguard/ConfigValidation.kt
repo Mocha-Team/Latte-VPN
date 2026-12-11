@@ -59,7 +59,7 @@ internal object ConfigValidation {
     private val numericHost = Regex("[0-9.]+")
     private val apiKeyPattern = Regex("[\\u0021-\\u007e]{1,512}")
     private val loopbackHosts = setOf("localhost", "127.0.0.1", "[::1]")
-    private const val MAX_LIST_SIZE = 64
+    private const val MAX_LIST_SIZE = 65
 
     fun tunnel(record: TunnelConfigRecord): Config {
         try {
