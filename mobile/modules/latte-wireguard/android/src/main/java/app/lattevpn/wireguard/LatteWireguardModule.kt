@@ -11,6 +11,7 @@ import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.Serializable
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal object VpnPermissionRequest : Serializable
@@ -77,6 +78,11 @@ class LatteWireguardModule : Module() {
 
         AsyncFunction("prepareNotifications") {
             Notifier.ensureChannels(applicationContext())
+        }
+
+        AsyncFunction("publicIp") Coroutine { monitor: MonitorConfigRecord ->
+            val settings = ConfigValidation.monitor(monitor)
+            withContext(Dispatchers.IO) { PublicIpClient.fetch(settings) }
         }
 
         AsyncFunction("requestPermission") Coroutine { ->

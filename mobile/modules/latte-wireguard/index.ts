@@ -26,6 +26,7 @@ type NativeWireguard = {
   up(config: TunnelConfig, monitor: MonitorConfig | null): Promise<void>;
   down(): Promise<void>;
   status(): Promise<StatusEvent>;
+  publicIp(monitor: MonitorConfig): Promise<string | null>;
   addListener<Name extends keyof Events>(name: Name, listener: Events[Name]): EventSubscription;
 };
 
@@ -51,6 +52,12 @@ export function down(): Promise<void> {
 
 export function status(): Promise<StatusEvent> {
   return native.status();
+}
+
+export function publicIp(monitor: MonitorConfig): Promise<string | null> {
+  const problem = validateMonitorConfig(monitor);
+  if (problem) return Promise.reject(Object.assign(new Error(problem), { code: "invalid_config" }));
+  return native.publicIp(monitor);
 }
 
 export function addStatusListener(listener: Events["status"]): EventSubscription {

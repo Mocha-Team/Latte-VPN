@@ -156,12 +156,14 @@ export function VpnProvider({ children }: { children: ReactNode }) {
   }, [connected, tunnelKey, state.source]);
 
   useEffect(() => {
-    if (!signedIn) return;
+    if (!apiKey) return;
     let cancelled = false;
     (async () => {
       for (let attempt = 0; attempt < 4 && !cancelled; attempt++) {
         if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1200));
-        const ip = await api.getPublicIp().catch(() => null);
+        const ip = await wireguard
+          .publicIp({ baseUrl: DEFAULT_BASE_URL, apiKey, connectedIntervalSeconds: 30 })
+          .catch(() => null);
         if (cancelled || !ip) continue;
         if (!connected) {
           originRef.current = ip;
@@ -178,7 +180,7 @@ export function VpnProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       setExitIp(null);
     };
-  }, [signedIn, connected, tunnelKey]);
+  }, [apiKey, connected, tunnelKey]);
 
   useEffect(() => {
     void loadProfiles();

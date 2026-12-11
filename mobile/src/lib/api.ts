@@ -159,7 +159,6 @@ export function createApi(ctx: ApiContext) {
       await timed();
       return Math.max(1, Math.min(await timed(), await timed()));
     },
-    getPublicIp: async () => (await request<{ ip: string | null }>("GET", "/api/vpn/ip")).ip,
     getDevices: async () => (await request<{ devices: Device[] }>("GET", "/api/vpn/devices")).devices,
     registerDevice: (input: RegisterInput) => request<DeviceWithConfig>("POST", "/api/vpn/devices", input),
     moveDevice: (id: string, nodeId: string) => request<DeviceWithConfig>("PATCH", devicePath(id), { nodeId }),

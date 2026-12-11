@@ -48,7 +48,7 @@ class MonitorConfigRecord : Record {
     @Field val connectedIntervalSeconds: Int = 0
 }
 
-internal class MonitorSettings(val usageUrl: URL, val apiKey: String, val intervalSeconds: Long)
+internal class MonitorSettings(val usageUrl: URL, val ipUrl: URL, val apiKey: String, val intervalSeconds: Long)
 
 internal object ConfigValidation {
     private val controlCharacters = Regex("[\\u0000-\\u001f\\u007f]")
@@ -112,6 +112,7 @@ internal object ConfigValidation {
         if (record.connectedIntervalSeconds !in 5..3600) fail("connectedIntervalSeconds must be between 5 and 3600")
         return MonitorSettings(
             usageUrl = URL("${uri.scheme}://${uri.rawAuthority}/api/vpn/usage"),
+            ipUrl = URL("${uri.scheme}://${uri.rawAuthority}/api/vpn/ip"),
             apiKey = record.apiKey,
             intervalSeconds = record.connectedIntervalSeconds.toLong(),
         )
