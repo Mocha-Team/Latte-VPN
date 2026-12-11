@@ -3,12 +3,18 @@
 package tunnel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/bits"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -17,6 +23,8 @@ import (
 	"golang.zx2c4.com/wireguard/windows/tunnel/firewall"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
+
+const ipUnicastIf = 31
 
 type windowsDriver struct {
 	lifecycle
@@ -92,13 +100,68 @@ func (d *windowsDriver) Up(cfg Config) error {
 
 func holdKillSwitch(cfg Config) Config {
 	if cfg.KillSwitch {
-		if endpoint, err := resolveEndpoint(cfg.Endpoint); err == nil {
+		endpoint, err := resolveEndpoint(cfg.Endpoint)
+		if err != nil {
+			endpoint, err = resolveOutsideTunnel(cfg.Endpoint)
+		}
+		if err == nil {
 			cfg.Endpoint = endpoint.String()
 			return cfg
 		}
 	}
 	firewall.DisableFirewall()
 	return cfg
+}
+
+func resolveOutsideTunnel(endpoint string) (netip.AddrPort, error) {
+	host, portText, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	uplink, _, err := bestDefaultRoute(netip.IPv4Unspecified())
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	iface, err := uplink.IPInterface(winipcfg.AddressFamily(windows.AF_INET))
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	servers, err := uplink.DNS()
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	index := slices.IndexFunc(servers, netip.Addr.Is4)
+	if index < 0 {
+		return netip.AddrPort{}, errors.New("no dns server on the uplink")
+	}
+	dialer := net.Dialer{Control: bindToInterface(iface.InterfaceIndex)}
+	resolver := net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, network, netip.AddrPortFrom(servers[index], 53).String())
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), endpointLookupWindow)
+	defer cancel()
+	addrs, err := resolver.LookupNetIP(ctx, "ip4", host)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	if len(addrs) == 0 {
+		return netip.AddrPort{}, errors.New("endpoint did not resolve")
+	}
+	return netip.AddrPortFrom(addrs[0].Unmap(), uint16(port)), nil
+}
+
+func bindToInterface(index uint32) func(string, string, syscall.RawConn) error {
+	return func(_, _ string, raw syscall.RawConn) error {
+		var bindErr error
+		err := raw.Control(func(fd uintptr) {
+			bindErr = windows.SetsockoptInt(windows.Handle(fd), windows.IPPROTO_IP, ipUnicastIf, int(bits.ReverseBytes32(index)))
+		})
+		return errors.Join(err, bindErr)
+	}
 }
 
 func (d *windowsDriver) apply(cfg Config, plan upPlan) error {
