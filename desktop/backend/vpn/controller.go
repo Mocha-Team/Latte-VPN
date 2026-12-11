@@ -59,7 +59,8 @@ type Controller struct {
 	watcher    *usage.Watcher
 	tasks      sync.WaitGroup
 	retryDelay time.Duration
-	quit       chan struct{}
+	ctx        context.Context
+	cancel     context.CancelFunc
 
 	op sync.Mutex
 
@@ -78,7 +79,8 @@ type Controller struct {
 }
 
 func New(deps Deps) *Controller {
-	c := &Controller{deps: deps, retryDelay: time.Second, quit: make(chan struct{})}
+	c := &Controller{deps: deps, retryDelay: time.Second}
+	c.ctx, c.cancel = context.WithCancel(context.Background())
 	if key, err := deps.Secrets.LoadKey(); err == nil {
 		c.key = strings.TrimSpace(key)
 	}
@@ -135,7 +137,7 @@ func (c *Controller) autoConnect() {
 			return
 		}
 		select {
-		case <-c.quit:
+		case <-c.ctx.Done():
 			return
 		case <-time.After(delay):
 		}
@@ -181,11 +183,9 @@ func (c *Controller) markUserActed() {
 
 func (c *Controller) Shutdown() {
 	c.mu.Lock()
-	if !c.closing {
-		close(c.quit)
-	}
 	c.closing = true
 	c.mu.Unlock()
+	c.cancel()
 	c.watcher.Stop()
 	c.tasks.Wait()
 	c.op.Lock()
@@ -307,8 +307,8 @@ func (c *Controller) update(change func()) {
 	c.emitStatus()
 }
 
-func callContext(timeout time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), timeout)
+func (c *Controller) callContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(c.ctx, timeout)
 }
 
 func (c *Controller) fetchUsage(ctx context.Context) (api.Usage, error) {
@@ -438,7 +438,7 @@ func (c *Controller) deleteStoredDevice() {
 	if err != nil {
 		return
 	}
-	ctx, cancel := callContext(cleanupTimeout)
+	ctx, cancel := c.callContext(cleanupTimeout)
 	defer cancel()
 	_ = client.DeleteDevice(ctx, cfg.DeviceID)
 }
@@ -462,7 +462,7 @@ func (c *Controller) SignIn(apiKey string) error {
 	if err != nil {
 		return newError(CodeNetwork, err.Error())
 	}
-	ctx, cancel := callContext(callTimeout)
+	ctx, cancel := c.callContext(callTimeout)
 	defer cancel()
 	if _, err := candidate.Usage(ctx); err != nil {
 		return mapError(err)
@@ -509,7 +509,7 @@ func (c *Controller) Locations() ([]api.Location, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := callContext(callTimeout)
+	ctx, cancel := c.callContext(callTimeout)
 	defer cancel()
 	locations, err := client.Locations(ctx)
 	if err != nil {
@@ -523,7 +523,7 @@ func (c *Controller) Ping() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	ctx, cancel := callContext(callTimeout)
+	ctx, cancel := c.callContext(callTimeout)
 	defer cancel()
 	rtt, err := client.Ping(ctx)
 	if err != nil {
@@ -537,7 +537,7 @@ func (c *Controller) PublicIP() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := callContext(callTimeout)
+	ctx, cancel := c.callContext(callTimeout)
 	defer cancel()
 	ip, err := client.PublicIP(ctx)
 	if err != nil {
@@ -551,7 +551,7 @@ func (c *Controller) Usage() (UsageInfo, error) {
 	if err != nil {
 		return UsageInfo{}, err
 	}
-	ctx, cancel := callContext(callTimeout)
+	ctx, cancel := c.callContext(callTimeout)
 	defer cancel()
 	u, err := client.Usage(ctx)
 	if err != nil {
@@ -588,7 +588,7 @@ func (c *Controller) connectLocked(nodeID string) error {
 	if err := c.checkHelper(); err != nil {
 		return err
 	}
-	ctx, cancel := callContext(callTimeout)
+	ctx, cancel := c.callContext(callTimeout)
 	defer cancel()
 	current, err := client.Usage(ctx)
 	if err != nil {
